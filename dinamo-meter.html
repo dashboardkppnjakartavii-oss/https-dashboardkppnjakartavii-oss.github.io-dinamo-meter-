@@ -53,12 +53,13 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
 <body>
 <div class="wrap">
 
-<div class="top"><h1>Dinamo Meter</h1><span class="st" id="sr">mic belum aktif</span></div>
+<div class="top"><h1>Dinamo Meter <small style="font-size:12px;color:#8d9ab0;font-weight:400">v3</small></h1><span class="st" id="sr">mic belum aktif</span></div>
 
 <div class="card">
 <div class="big"><div><div class="rpm" id="rpm">0</div><div class="unit">RPM</div></div>
 <div class="st" style="text-align:right">Frekuensi<br><b id="hz">– Hz</b><br>Kestabilan<br><b id="stab">–</b></div></div>
 <div class="lvl"><span id="lvl"></span></div>
+<p class="note" id="diag" style="margin:4px 0 0"></p>
 <p class="note" id="msg">Tekan Mulai, izinkan mikrofon, lalu dekatkan HP ke dinamo yang berputar (2–5 cm).</p>
 <p class="err" id="err"></p>
 <div class="row" style="margin-top:10px"><button class="main" id="go">Mulai dengar</button></div>
@@ -198,7 +199,8 @@ function drawHist(){
 }
 function loop(){
  if(!running)return;
- const res=detect();const ok=res&&res.snr>12&&res.peak>-100;
+ const res=detect();const ok=res&&res.snr>8&&res.peak>-105;
+ if(res)$("diag").textContent=`Sinyal ${fmt(res.peak)} dB · kejelasan nada ${fmt(res.snr)} dB${ok?" · terbaca":" · belum cukup jelas (butuh > 8 dB)"}`;
  $("lvl").style.width=Math.max(0,Math.min(100,((res?.peak??-120)+100)))+"%";
  $("lvl").style.background=ok?"#2fc27a":"#ffb020";
  if(ok){
@@ -207,20 +209,20 @@ function loop(){
   $("rpm").textContent=fmt(sm);$("hz").textContent=fmt(res.f,1)+" Hz";
   const w=recent.slice(-30),m=w.reduce((a,b)=>a+b,0)/w.length,sd=Math.sqrt(w.reduce((a,b)=>a+(b-m)**2,0)/w.length);
   $("stab").textContent="±"+fmt(sd)+" rpm";$("msg").textContent="Terdeteksi. Jaga jarak HP tetap.";
- }else{$("msg").textContent=res&&res.peak>-100?"Ada suara, tapi tidak ada nada dinamo yang jelas.":"Suara terlalu pelan. Dekatkan HP ke dinamo."}
+ }else{$("msg").textContent=res&&res.peak>-105?"Ada suara, tapi tidak ada nada dinamo yang jelas.":"Suara terlalu pelan. Dekatkan HP ke dinamo."}
  if(recording)rec.push({t:(performance.now()-t0)/1000,rpm:ok?median(recent.slice(-5)):0,ok:!!ok});
  drawSpec(ok?res:null);drawHist();if(recording)summarize();
  raf=requestAnimationFrame(loop);
 }
 function summarize(final){
  const r=rec.filter(p=>p.ok&&p.rpm>0);
- $("sCount").textContent=`${r.length} dari ${rec.length} titik terbaca`;
- if(r.length<3){if(final){["sPeak","sStable","sRise"].forEach(i=>$(i).textContent="–");$("err").textContent=rec.length?"Selama rekam, RPM hampir tidak terbaca. Dekatkan HP ke dinamo sampai angka RPM besar di atas muncul, lalu rekam lagi.":"Belum ada data rekam."}return}
+ $("sCount").textContent=`${recording?"Merekam… ":""}${r.length} dari ${rec.length} titik terbaca`;
+ if(r.length<3){if(final){["sPeak","sStable","sRise"].forEach(i=>$(i).textContent="–");$("sCount").textContent=rec.length?`Hanya ${r.length} dari ${rec.length} titik terbaca, belum cukup. Lihat baris "kejelasan nada" di atas: dekatkan mic ke dinamo sampai tertulis "terbaca", lalu rekam lagi.`:"Belum ada data rekam. Tekan Mulai rekam saat mic aktif."}return}
  const peak=Math.max(...r.map(p=>p.rpm));
  const tEnd=rec[rec.length-1].t,last=r.filter(p=>p.t>tEnd-2).map(p=>p.rpm);const stable=last.length?median(last):peak;
  const first=rec.findIndex(p=>p.ok&&p.rpm>=0.1*stable),t90=rec.findIndex(p=>p.ok&&p.rpm>=0.9*stable);
  const rise=first>=0&&t90>first?rec[t90].t-rec[first].t:NaN;
- $("sPeak").textContent=fmt(peak);$("sStable").textContent=fmt(stable);$("sRise").textContent=isFinite(rise)?fmt(rise,2)+" dtk":(final?"tidak terukur":"–");if(final)$("err").textContent="";
+ $("sPeak").textContent=fmt(peak);$("sStable").textContent=fmt(stable);$("sRise").textContent=isFinite(rise)?fmt(rise,2)+" dtk":(final?"tidak terukur":"–");if(final)$("sCount").textContent=`Selesai: ${r.length} dari ${rec.length} titik terbaca.`;
  lastStable=stable;lastRise=rise;torque();
 }
 let lastStable=NaN,lastRise=NaN,lastT=null;
