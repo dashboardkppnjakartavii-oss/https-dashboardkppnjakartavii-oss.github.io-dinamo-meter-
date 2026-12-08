@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b0f17">
+<title>Dinamo Meter</title>
+<style>
+/* Dinamo Meter: analisis suara dinamo Mini 4WD lewat mikrofon HP.
+   Garis besar: mic -> FFT -> cari frekuensi putaran -> RPM; torsi dari model motor DC (V, I, R). */
+:root{--bg:#0b0f17;--card:#141b27;--line:#253047;--ink:#e9eef7;--mute:#8d9ab0;--acc:#ff4f00;--ok:#2fc27a;--warn:#ffb020}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+body{padding:max(12px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) 32px max(12px,env(safe-area-inset-left))}
+h1{font-size:22px;margin:0}
+h2{font-size:18px;margin:0 0 8px}
+.wrap{max-width:760px;margin:0 auto;display:grid;gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+.top{display:flex;align-items:center;gap:10px;justify-content:space-between}
+button{font:inherit;min-height:48px;border-radius:12px;border:1px solid var(--line);background:#1b2433;color:var(--ink);padding:0 16px;cursor:pointer}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+button.main{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:700;font-size:18px;width:100%}
+button.on{background:#3a1508;border-color:var(--acc)}
+.big{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px}
+.rpm{font-size:clamp(56px,18vw,96px);font-weight:800;line-height:1;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.unit{color:var(--mute);font-size:18px}
+.st{font-size:14px;color:var(--mute)}
+.st b{color:var(--ink)}
+.lvl{height:8px;border-radius:4px;background:#0d131d;overflow:hidden;margin-top:8px}
+.lvl span{display:block;height:100%;width:0;background:var(--ok);transition:width .1s}
+canvas{width:100%;display:block;border-radius:10px;background:#0d131d}
+#spec{height:170px}
+#hist{height:130px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+label{display:grid;gap:4px;font-size:14px;color:var(--mute)}
+input,select{font:inherit;font-size:16px;min-height:46px;border-radius:10px;border:1px solid var(--line);background:#0d131d;color:var(--ink);padding:0 10px;width:100%}
+.stat{background:#0d131d;border-radius:10px;padding:10px}
+.stat span{display:block;font-size:13px;color:var(--mute)}
+.stat b{font-size:22px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+.row button{flex:1 1 140px}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{padding:8px 6px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th:first-child,td:first-child{text-align:left;white-space:normal}
+.scroll{overflow-x:auto}
+.note{font-size:13px;color:var(--mute);margin:8px 0 0}
+.err{color:#ff6b6b;font-weight:600}
+details summary{cursor:pointer;font-weight:600;min-height:32px}
+@media(max-width:420px){.grid3{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<div class="top"><h1>Dinamo Meter</h1><span class="st" id="sr">mic belum aktif</span></div>
+
+<div class="card">
+<div class="big"><div><div class="rpm" id="rpm">0</div><div class="unit">RPM</div></div>
+<div class="st" style="text-align:right">Frekuensi<br><b id="hz">– Hz</b><br>Kestabilan<br><b id="stab">–</b></div></div>
+<div class="lvl"><span id="lvl"></span></div>
+<p class="note" id="msg">Tekan Mulai, izinkan mikrofon, lalu dekatkan HP ke dinamo yang berputar (2–5 cm).</p>
+<p class="err" id="err"></p>
+<div class="row" style="margin-top:10px"><button class="main" id="go">Mulai dengar</button></div>
+</div>
+
+<div class="card">
+<h2>Spektrum suara</h2>
+<canvas id="spec"></canvas>
+<p class="note">Garis oranye = frekuensi yang dipakai menghitung RPM. Garis tipis = harmoniknya.</p>
+</div>
+
+<div class="card">
+<h2>Rekam pengukuran</h2>
+<canvas id="hist"></canvas>
+<div class="grid3" style="margin-top:10px">
+<div class="stat"><span>RPM puncak</span><b id="sPeak">–</b></div>
+<div class="stat"><span>RPM stabil</span><b id="sStable">–</b></div>
+<div class="stat"><span>Waktu naik 10→90%</span><b id="sRise">–</b></div>
+</div>
+<div class="row" style="margin-top:10px"><button id="rec">Mulai rekam</button><button id="reset">Kosongkan</button></div>
+<p class="note">Untuk waktu naik: tekan Mulai rekam, lalu nyalakan dinamo. Untuk RPM stabil: biarkan berputar minimal 3 detik.</p>
+</div>
+
+<div class="card">
+<h2>Torsi dan daya</h2>
+<p class="note" style="margin:0 0 10px">Suara saja hanya memberi RPM. Torsi dihitung dari model motor DC, jadi butuh tegangan dan arus tanpa beban (dari layar charger saat Motor Run) serta hambatan dinamo.</p>
+<div class="grid3">
+<label>Tegangan (V)<input id="v" type="number" step="0.01" inputmode="decimal" placeholder="mis. 3.00"></label>
+<label>Arus tanpa beban (A)<input id="i0" type="number" step="0.01" inputmode="decimal" placeholder="mis. 0.45"></label>
+<label>Hambatan dinamo (Ω)<input id="r" type="number" step="0.001" inputmode="decimal" placeholder="mis. 0.60"></label>
+</div>
+<div class="grid3" style="margin-top:10px">
+<div class="stat"><span>Konstanta torsi Kt</span><b id="kt">–</b></div>
+<div class="stat"><span>Torsi stall</span><b id="ts">–</b></div>
+<div class="stat"><span>Daya maks</span><b id="pw">–</b></div>
+<div class="stat"><span>Arus stall</span><b id="is">–</b></div>
+<div class="stat"><span>RPM di daya maks</span><b id="rpmP">–</b></div>
+<div class="stat"><span>Torsi stall (g·cm)</span><b id="tsg">–</b></div>
+</div>
+<p class="note">Rumus: Kt = (V − I₀·R) ÷ ω₀, arus stall = V ÷ R, torsi stall = Kt × (arus stall − I₀), daya maks ≈ torsi stall × ω₀ ÷ 4. ω₀ = RPM stabil × 2π ÷ 60. Hambatan diukur dengan multimeter di kedua kutub dinamo sambil memutar as pelan; ambil angka terkecil.</p>
+</div>
+
+<div class="card">
+<h2>Simpan hasil</h2>
+<div class="grid"><label>Nama dinamo<input id="name" placeholder="mis. Ultra Dash #3"></label><div style="display:grid;align-items:end"><button id="save">Simpan hasil ini</button></div></div>
+<div class="scroll" style="margin-top:10px"><table><thead><tr><th>Dinamo</th><th>RPM</th><th>Naik</th><th>Torsi mN·m</th><th>Daya W</th></tr></thead><tbody id="tb"></tbody></table></div>
+<div class="row" style="margin-top:10px"><button id="csv">Unduh CSV</button><button id="copy">Salin tabel</button><button id="clr">Hapus semua</button></div>
+</div>
+
+<details class="card"><summary>Pengaturan deteksi</summary>
+<div class="grid" style="margin-top:10px">
+<label>Cara deteksi<select id="mode"><option value="hps">Otomatis (harmonik)</option><option value="peak">Puncak terkuat</option></select></label>
+<label>Pulsa per putaran<select id="k"><option value="1">1× (putaran)</option><option value="2">2×</option><option value="3">3× (3 kutub)</option><option value="6">6× (komutasi)</option></select></label>
+<label>RPM minimum<input id="rmin" type="number" value="5000" inputmode="numeric"></label>
+<label>RPM maksimum<input id="rmax" type="number" value="45000" inputmode="numeric"></label>
+<label>Faktor kalibrasi<input id="cal" type="number" step="0.0001" value="1" inputmode="decimal"></label>
+<label>RPM acuan (tachometer)<input id="ref" type="number" inputmode="numeric" placeholder="isi lalu tekan Kalibrasi"></label>
+</div>
+<div class="row" style="margin-top:10px"><button id="doCal">Kalibrasi dari RPM acuan</button></div>
+<p class="note">Kalau RPM terbaca 2×, 3× atau 6× terlalu tinggi, ganti "Pulsa per putaran". Dinamo Mini 4WD 3 kutub sering terdengar di 1× (putaran) atau 6× (komutasi). Cocokkan sekali dengan tachometer optik, lalu tekan Kalibrasi.</p>
+</details>
+
+<p class="note">Tips: ruangan sepi, matikan kipas, lepas gear supaya dinamo berputar tanpa beban, pegang HP diam di jarak yang sama untuk setiap dinamo.</p>
+</div>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const fmt=(n,d=0)=>isFinite(n)?n.toLocaleString("id-ID",{minimumFractionDigits:d,maximumFractionDigits:d}):"–";
+const num=id=>{const v=parseFloat(String($(id).value).replace(",","."));return isFinite(v)?v:NaN};
+let ctx=null,an=null,stream=null,buf=null,raf=0,running=false;
+let recording=false,rec=[],t0=0,lastRpm=0,lastF=0,recent=[];
+const settings=["mode","k","rmin","rmax","cal","v","i0","r"];
+try{const s=JSON.parse(localStorage.getItem("dyno-set")||"{}");settings.forEach(k=>{if(s[k]!=null)$(k).value=s[k]})}catch(e){}
+const saveSet=()=>{try{localStorage.setItem("dyno-set",JSON.stringify(Object.fromEntries(settings.map(k=>[k,$(k).value]))))}catch(e){}};
+settings.forEach(k=>$(k).addEventListener("change",()=>{saveSet();torque()}));
+let results=[];try{results=JSON.parse(localStorage.getItem("dyno-res")||"[]")}catch(e){}
+
+async function start(){
+ $("err").textContent="";
+ if(!navigator.mediaDevices?.getUserMedia){$("err").textContent="Browser ini tidak memberi akses mikrofon. Buka file ini di Google Chrome, atau dari alamat https.";return}
+ try{
+  stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+  ctx=new (window.AudioContext||window.webkitAudioContext)();
+  const src=ctx.createMediaStreamSource(stream);
+  an=ctx.createAnalyser();an.fftSize=16384;an.smoothingTimeConstant=0.5;an.minDecibels=-120;an.maxDecibels=0;
+  src.connect(an);buf=new Float32Array(an.frequencyBinCount);
+  running=true;$("go").textContent="Berhenti";$("go").classList.add("on");
+  $("sr").textContent=`${fmt(ctx.sampleRate)} Hz · resolusi ${fmt(ctx.sampleRate/an.fftSize,2)} Hz`;
+  $("msg").textContent="Mendengarkan… dekatkan HP ke dinamo.";
+  loop();
+ }catch(e){$("err").textContent="Mikrofon ditolak atau tidak tersedia: "+(e.message||e.name)}
+}
+function stop(){running=false;cancelAnimationFrame(raf);stream?.getTracks().forEach(t=>t.stop());ctx?.close();ctx=null;$("go").textContent="Mulai dengar";$("go").classList.remove("on");$("msg").textContent="Berhenti."}
+$("go").onclick=()=>running?stop():start();
+
+function interp(a,i){const y0=a[i-1],y1=a[i],y2=a[i+1];const d=y0-2*y1+y2;return d?i+0.5*(y0-y2)/d:i}
+function detect(){
+ an.getFloatFrequencyData(buf);
+ const sr=ctx.sampleRate,N=an.fftSize,bw=sr/N,k=+$("k").value;
+ const rmin=num("rmin")||5000,rmax=num("rmax")||45000;
+ let fmin=rmin/60*k,fmax=Math.min(rmax/60*k,sr/2-bw*4);
+ const lo=Math.max(2,Math.floor(fmin/bw)),hi=Math.min(buf.length-6,Math.ceil(fmax/bw));
+ let best=-1e9,bi=-1;
+ if($("mode").value==="peak"){for(let i=lo;i<=hi;i++)if(buf[i]>best){best=buf[i];bi=i}}
+ else{for(let i=lo;i<=hi;i++){let s=0,c=0;for(let h=1;h<=4;h++){const j=Math.round(i*h);if(j>=buf.length-1)break;s+=Math.max(buf[j-1],buf[j],buf[j+1]);c++}const sc=s/c+buf[i]*0.5;if(sc>best){best=sc;bi=i}}}
+ if(bi<0)return null;
+ let mx=-1e9;for(let i=lo;i<=hi;i++)if(buf[i]>mx)mx=buf[i];
+ const floor=median(Array.from(buf.subarray(lo,hi+1)));
+ const f=interp(buf,bi)*bw;
+ return{f,peak:buf[bi],snr:buf[bi]-floor,rpm:f*60/k*(num("cal")||1)};
+}
+function median(a){const b=a.slice().sort((x,y)=>x-y);return b.length?b[b.length>>1]:0}
+
+const spec=$("spec"),hist=$("hist");
+function fit(c){const r=c.getBoundingClientRect(),d=devicePixelRatio||1;if(c.width!==Math.round(r.width*d)){c.width=Math.round(r.width*d);c.height=Math.round(r.height*d)}return c.getContext("2d")}
+function drawSpec(res){
+ const g=fit(spec),W=spec.width,H=spec.height,d=devicePixelRatio||1,sr=ctx.sampleRate,bw=sr/an.fftSize;
+ g.clearRect(0,0,W,H);const f0=80,f1=Math.min(12000,sr/2),lx=f=>Math.log(f/f0)/Math.log(f1/f0)*W;
+ g.strokeStyle="#253047";g.fillStyle="#8d9ab0";g.font=`${11*d}px system-ui`;g.lineWidth=1;
+ [100,200,500,1000,2000,5000,10000].forEach(f=>{if(f>f1)return;const x=lx(f);g.beginPath();g.moveTo(x,0);g.lineTo(x,H);g.stroke();g.fillText(f>=1000?f/1000+"k":f,x+3,H-4)});
+ g.beginPath();g.strokeStyle="#5ec8ff";g.lineWidth=1.5*d;
+ for(let x=0;x<W;x+=d){const f=f0*Math.pow(f1/f0,x/W),i=Math.round(f/bw);const y=H-(Math.max(-120,buf[i]||-120)+120)/110*H;x?g.lineTo(x,y):g.moveTo(x,y)}
+ g.stroke();
+ if(res){g.strokeStyle="#ff4f00";g.lineWidth=2*d;let x=lx(res.f);g.beginPath();g.moveTo(x,0);g.lineTo(x,H);g.stroke();
+  g.strokeStyle="rgba(255,79,0,.35)";g.lineWidth=1*d;for(let h=2;h<=6;h++){x=lx(res.f*h);if(x>W)break;g.beginPath();g.moveTo(x,0);g.lineTo(x,H);g.stroke()}}
+}
+function drawHist(){
+ const g=fit(hist),W=hist.width,H=hist.height,d=devicePixelRatio||1;g.clearRect(0,0,W,H);
+ const pts=rec.length?rec:recent.map((r,i)=>({t:i/30,rpm:r}));
+ if(!pts.length)return;const tmax=Math.max(1,pts[pts.length-1].t),rmax=Math.max(1000,...pts.map(p=>p.rpm))*1.1;
+ g.strokeStyle="#253047";g.fillStyle="#8d9ab0";g.font=`${11*d}px system-ui`;
+ [0.25,0.5,0.75].forEach(q=>{const y=H-q*H;g.beginPath();g.moveTo(0,y);g.lineTo(W,y);g.stroke();g.fillText(fmt(rmax*q),4,y-3)});
+ g.beginPath();g.strokeStyle=recording?"#ff4f00":"#2fc27a";g.lineWidth=2*d;
+ pts.forEach((p,i)=>{const x=p.t/tmax*W,y=H-p.rpm/rmax*H;i?g.lineTo(x,y):g.moveTo(x,y)});g.stroke();
+}
+function loop(){
+ if(!running)return;
+ const res=detect();const ok=res&&res.snr>18&&res.peak>-95;
+ $("lvl").style.width=Math.max(0,Math.min(100,((res?.peak??-120)+100)))+"%";
+ $("lvl").style.background=ok?"#2fc27a":"#ffb020";
+ if(ok){
+  recent.push(res.rpm);if(recent.length>90)recent.shift();
+  const sm=median(recent.slice(-7));lastRpm=sm;lastF=res.f;
+  $("rpm").textContent=fmt(sm);$("hz").textContent=fmt(res.f,1)+" Hz";
+  const w=recent.slice(-30),m=w.reduce((a,b)=>a+b,0)/w.length,sd=Math.sqrt(w.reduce((a,b)=>a+(b-m)**2,0)/w.length);
+  $("stab").textContent="±"+fmt(sd)+" rpm";$("msg").textContent="Terdeteksi. Jaga jarak HP tetap.";
+ }else{$("msg").textContent=res&&res.peak>-95?"Ada suara, tapi tidak ada nada dinamo yang jelas.":"Suara terlalu pelan. Dekatkan HP ke dinamo."}
+ if(recording)rec.push({t:(performance.now()-t0)/1000,rpm:ok?median(recent.slice(-5)):0});
+ drawSpec(ok?res:null);drawHist();if(recording)summarize();
+ raf=requestAnimationFrame(loop);
+}
+function summarize(){
+ const r=rec.filter(p=>p.rpm>0);if(r.length<5){return}
+ const peak=Math.max(...r.map(p=>p.rpm));
+ const tEnd=rec[rec.length-1].t,last=r.filter(p=>p.t>tEnd-2).map(p=>p.rpm);const stable=last.length?median(last):peak;
+ const first=rec.findIndex(p=>p.rpm>=0.1*stable),t90=rec.findIndex(p=>p.rpm>=0.9*stable);
+ const rise=first>=0&&t90>first?rec[t90].t-rec[first].t:NaN;
+ $("sPeak").textContent=fmt(peak);$("sStable").textContent=fmt(stable);$("sRise").textContent=isFinite(rise)?fmt(rise,2)+" dtk":"–";
+ lastStable=stable;lastRise=rise;torque();
+}
+let lastStable=NaN,lastRise=NaN,lastT=null;
+function torque(){
+ const V=num("v"),I0=num("i0"),R=num("r"),rpm=isFinite(lastStable)?lastStable:lastRpm;
+ const show=(id,t)=>$(id).textContent=t;
+ if(!(V>0&&I0>=0&&R>0&&rpm>0)){["kt","ts","pw","is","rpmP","tsg"].forEach(i=>show(i,"–"));lastT=null;return}
+ const w0=rpm*2*Math.PI/60,Kt=(V-I0*R)/w0,Is=V/R,Ts=Kt*(Is-I0),P=Ts*w0/4;
+ lastT={Kt,Ts,P,rpm};
+ show("kt",fmt(Kt*1000,3)+" mN·m/A");show("ts",fmt(Ts*1000,2)+" mN·m");show("pw",fmt(P,2)+" W");show("is",fmt(Is,1)+" A");show("rpmP",fmt(rpm/2));show("tsg",fmt(Ts*1000*10.197,1)+" g·cm");
+}
+$("rec").onclick=()=>{if(!running){$("err").textContent="Tekan Mulai dengar dulu.";return}recording=!recording;if(recording){rec=[];t0=performance.now();$("rec").textContent="Selesai rekam";$("rec").classList.add("on")}else{$("rec").textContent="Mulai rekam";$("rec").classList.remove("on");summarize()}};
+$("reset").onclick=()=>{rec=[];recent=[];lastStable=NaN;["sPeak","sStable","sRise"].forEach(i=>$(i).textContent="–");torque()};
+$("doCal").onclick=()=>{const ref=num("ref");const cur=isFinite(lastStable)?lastStable:lastRpm;if(!(ref>0&&cur>0)){$("err").textContent="Isi RPM acuan dan pastikan RPM sedang terbaca.";return}$("cal").value=((num("cal")||1)*ref/cur).toFixed(4);saveSet();$("err").textContent=""};
+function renderRes(){$("tb").innerHTML=results.map((r,i)=>`<tr><td>${esc(r.name)}</td><td>${fmt(r.rpm)}</td><td>${isFinite(r.rise)?fmt(r.rise,2)+" s":"–"}</td><td>${r.ts!=null?fmt(r.ts,2):"–"}</td><td>${r.p!=null?fmt(r.p,2):"–"}</td></tr>`).join("")||`<tr><td colspan="5" style="text-align:left;color:#8d9ab0">Belum ada hasil tersimpan.</td></tr>`}
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+$("save").onclick=()=>{const rpm=isFinite(lastStable)?lastStable:lastRpm;if(!(rpm>0)){$("err").textContent="Belum ada RPM untuk disimpan.";return}
+ results.push({name:$("name").value.trim()||`Dinamo ${results.length+1}`,rpm:Math.round(rpm),rise:lastRise,ts:lastT?+(lastT.Ts*1000).toFixed(3):null,p:lastT?+lastT.P.toFixed(3):null,v:num("v")||null,i0:num("i0")||null,r:num("r")||null,at:new Date().toLocaleString("id-ID")});
+ try{localStorage.setItem("dyno-res",JSON.stringify(results))}catch(e){}renderRes();$("err").textContent=""};
+const toCSV=()=>["dinamo,rpm,waktu_naik_s,torsi_stall_mNm,daya_maks_W,tegangan_V,arus_I0_A,hambatan_ohm,waktu",...results.map(r=>[`"${r.name.replace(/"/g,'""')}"`,r.rpm,isFinite(r.rise)?r.rise.toFixed(2):"",r.ts??"",r.p??"",r.v??"",r.i0??"",r.r??"",`"${r.at}"`].join(","))].join("\n");
+$("csv").onclick=()=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([toCSV()],{type:"text/csv"}));a.download="hasil-dinamo.csv";a.click()};
+$("copy").onclick=async()=>{try{await navigator.clipboard.writeText(toCSV());$("copy").textContent="Tersalin"}catch(e){$("copy").textContent="Gagal"}setTimeout(()=>$("copy").textContent="Salin tabel",1500)};
+$("clr").onclick=()=>{if($("clr").dataset.c){results=[];try{localStorage.setItem("dyno-res","[]")}catch(e){}renderRes();$("clr").textContent="Hapus semua";delete $("clr").dataset.c}else{$("clr").dataset.c=1;$("clr").textContent="Ketuk lagi untuk hapus";setTimeout(()=>{$("clr").textContent="Hapus semua";delete $("clr").dataset.c},3000)}};
+renderRes();torque();
+}
+</script>
+</body>
+</html>
