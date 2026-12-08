@@ -78,8 +78,9 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
 <div class="stat"><span>RPM stabil</span><b id="sStable">–</b></div>
 <div class="stat"><span>Waktu naik 10→90%</span><b id="sRise">–</b></div>
 </div>
+<p class="note" id="sCount" style="margin:6px 0 0"></p>
 <div class="row" style="margin-top:10px"><button id="rec">Mulai rekam</button><button id="reset">Kosongkan</button></div>
-<p class="note">Untuk waktu naik: tekan Mulai rekam, lalu nyalakan dinamo. Untuk RPM stabil: biarkan berputar minimal 3 detik.</p>
+<p class="note">Urutan: tekan Mulai dengar, tekan Mulai rekam, nyalakan dinamo, biarkan berputar minimal 3 detik, lalu tekan Selesai rekam. Waktu naik hanya terukur kalau dinamo dinyalakan setelah rekam dimulai.</p>
 </div>
 
 <div class="card">
@@ -152,7 +153,7 @@ async function start(){
   loop();
  }catch(e){$("err").textContent="Mikrofon ditolak atau tidak tersedia: "+(e.message||e.name)}
 }
-function stop(){running=false;cancelAnimationFrame(raf);stream?.getTracks().forEach(t=>t.stop());ctx?.close();ctx=null;$("go").textContent="Mulai dengar";$("go").classList.remove("on");$("msg").textContent="Berhenti."}
+function stop(){if(recording){recording=false;$("rec").textContent="Mulai rekam";$("rec").classList.remove("on");summarize(true)}running=false;cancelAnimationFrame(raf);stream?.getTracks().forEach(t=>t.stop());ctx?.close();ctx=null;$("go").textContent="Mulai dengar";$("go").classList.remove("on");$("msg").textContent="Berhenti."}
 $("go").onclick=()=>running?stop():start();
 
 function interp(a,i){const y0=a[i-1],y1=a[i],y2=a[i+1];const d=y0-2*y1+y2;return d?i+0.5*(y0-y2)/d:i}
@@ -197,7 +198,7 @@ function drawHist(){
 }
 function loop(){
  if(!running)return;
- const res=detect();const ok=res&&res.snr>18&&res.peak>-95;
+ const res=detect();const ok=res&&res.snr>12&&res.peak>-100;
  $("lvl").style.width=Math.max(0,Math.min(100,((res?.peak??-120)+100)))+"%";
  $("lvl").style.background=ok?"#2fc27a":"#ffb020";
  if(ok){
@@ -206,18 +207,20 @@ function loop(){
   $("rpm").textContent=fmt(sm);$("hz").textContent=fmt(res.f,1)+" Hz";
   const w=recent.slice(-30),m=w.reduce((a,b)=>a+b,0)/w.length,sd=Math.sqrt(w.reduce((a,b)=>a+(b-m)**2,0)/w.length);
   $("stab").textContent="±"+fmt(sd)+" rpm";$("msg").textContent="Terdeteksi. Jaga jarak HP tetap.";
- }else{$("msg").textContent=res&&res.peak>-95?"Ada suara, tapi tidak ada nada dinamo yang jelas.":"Suara terlalu pelan. Dekatkan HP ke dinamo."}
- if(recording)rec.push({t:(performance.now()-t0)/1000,rpm:ok?median(recent.slice(-5)):0});
+ }else{$("msg").textContent=res&&res.peak>-100?"Ada suara, tapi tidak ada nada dinamo yang jelas.":"Suara terlalu pelan. Dekatkan HP ke dinamo."}
+ if(recording)rec.push({t:(performance.now()-t0)/1000,rpm:ok?median(recent.slice(-5)):0,ok:!!ok});
  drawSpec(ok?res:null);drawHist();if(recording)summarize();
  raf=requestAnimationFrame(loop);
 }
-function summarize(){
- const r=rec.filter(p=>p.rpm>0);if(r.length<5){return}
+function summarize(final){
+ const r=rec.filter(p=>p.ok&&p.rpm>0);
+ $("sCount").textContent=`${r.length} dari ${rec.length} titik terbaca`;
+ if(r.length<3){if(final){["sPeak","sStable","sRise"].forEach(i=>$(i).textContent="–");$("err").textContent=rec.length?"Selama rekam, RPM hampir tidak terbaca. Dekatkan HP ke dinamo sampai angka RPM besar di atas muncul, lalu rekam lagi.":"Belum ada data rekam."}return}
  const peak=Math.max(...r.map(p=>p.rpm));
  const tEnd=rec[rec.length-1].t,last=r.filter(p=>p.t>tEnd-2).map(p=>p.rpm);const stable=last.length?median(last):peak;
- const first=rec.findIndex(p=>p.rpm>=0.1*stable),t90=rec.findIndex(p=>p.rpm>=0.9*stable);
+ const first=rec.findIndex(p=>p.ok&&p.rpm>=0.1*stable),t90=rec.findIndex(p=>p.ok&&p.rpm>=0.9*stable);
  const rise=first>=0&&t90>first?rec[t90].t-rec[first].t:NaN;
- $("sPeak").textContent=fmt(peak);$("sStable").textContent=fmt(stable);$("sRise").textContent=isFinite(rise)?fmt(rise,2)+" dtk":"–";
+ $("sPeak").textContent=fmt(peak);$("sStable").textContent=fmt(stable);$("sRise").textContent=isFinite(rise)?fmt(rise,2)+" dtk":(final?"tidak terukur":"–");if(final)$("err").textContent="";
  lastStable=stable;lastRise=rise;torque();
 }
 let lastStable=NaN,lastRise=NaN,lastT=null;
@@ -229,8 +232,8 @@ function torque(){
  lastT={Kt,Ts,P,rpm};
  show("kt",fmt(Kt*1000,3)+" mN·m/A");show("ts",fmt(Ts*1000,2)+" mN·m");show("pw",fmt(P,2)+" W");show("is",fmt(Is,1)+" A");show("rpmP",fmt(rpm/2));show("tsg",fmt(Ts*1000*10.197,1)+" g·cm");
 }
-$("rec").onclick=()=>{if(!running){$("err").textContent="Tekan Mulai dengar dulu.";return}recording=!recording;if(recording){rec=[];t0=performance.now();$("rec").textContent="Selesai rekam";$("rec").classList.add("on")}else{$("rec").textContent="Mulai rekam";$("rec").classList.remove("on");summarize()}};
-$("reset").onclick=()=>{rec=[];recent=[];lastStable=NaN;["sPeak","sStable","sRise"].forEach(i=>$(i).textContent="–");torque()};
+$("rec").onclick=()=>{if(!running){$("err").textContent="Tekan Mulai dengar dulu.";return}recording=!recording;if(recording){rec=[];t0=performance.now();$("rec").textContent="Selesai rekam";$("rec").classList.add("on")}else{$("rec").textContent="Mulai rekam";$("rec").classList.remove("on");summarize(true)}};
+$("reset").onclick=()=>{rec=[];recent=[];lastStable=NaN;$("sCount").textContent="";["sPeak","sStable","sRise"].forEach(i=>$(i).textContent="–");torque()};
 $("doCal").onclick=()=>{const ref=num("ref");const cur=isFinite(lastStable)?lastStable:lastRpm;if(!(ref>0&&cur>0)){$("err").textContent="Isi RPM acuan dan pastikan RPM sedang terbaca.";return}$("cal").value=((num("cal")||1)*ref/cur).toFixed(4);saveSet();$("err").textContent=""};
 function renderRes(){$("tb").innerHTML=results.map((r,i)=>`<tr><td>${esc(r.name)}</td><td>${fmt(r.rpm)}</td><td>${isFinite(r.rise)?fmt(r.rise,2)+" s":"–"}</td><td>${r.ts!=null?fmt(r.ts,2):"–"}</td><td>${r.p!=null?fmt(r.p,2):"–"}</td></tr>`).join("")||`<tr><td colspan="5" style="text-align:left;color:#8d9ab0">Belum ada hasil tersimpan.</td></tr>`}
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
